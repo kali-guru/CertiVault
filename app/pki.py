@@ -5,11 +5,12 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 from flask import current_app
+from sqlalchemy import update
 from .extensions import db
-from .models import Certificate
+from .models import Certificate, CertificateRevocation, IssuerApproval
+from .crypto import evidence
 from .crypto.primitives import keypair, protect, unlock, PSS
 
 def vault(folder, name):
@@ -18,8 +19,12 @@ def vault(folder, name):
 def private_write(path, data):
     import os
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'wb') as stream:
-        stream.write(data)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
 
 def ca_certificate():
     return x509.load_pem_x509_certificate(vault('ca', 'certificate.pem').read_bytes())
@@ -48,8 +53,13 @@ def issue(user, password):
     now = datetime.now(timezone.utc)
     if not ca.not_valid_before_utc <= now < ca.not_valid_after_utc:
         raise ValueError('CA validity ended')
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, user.username),
-                         x509.NameAttribute(NameOID.USER_ID, str(user.id))])
+    attributes = [x509.NameAttribute(NameOID.COMMON_NAME, user.username),
+                  x509.NameAttribute(NameOID.USER_ID, str(user.id))]
+    approval = db.session.get(IssuerApproval, user.id)
+    if approval:
+        attributes += [x509.NameAttribute(NameOID.TITLE, approval.role),
+                       x509.NameAttribute(NameOID.SERIAL_NUMBER, approval.grant_id)]
+    subject = x509.Name(attributes)
     csr = (x509.CertificateSigningRequestBuilder().subject_name(subject)
            .add_extension(x509.SubjectAlternativeName([x509.RFC822Name(user.email)]), False)
            .sign(key, hashes.SHA256(), rsa_padding=PSS))
@@ -66,17 +76,29 @@ def issue(user, password):
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca.public_key()), False)
             .sign(ca_key, hashes.SHA256(), rsa_padding=PSS))
     name = secrets.token_hex(24) + '.pem'
-    private_write(vault('key_vault', name), protect(key, password))
     record = Certificate(user_id=user.id, pem=cert.public_bytes(serialization.Encoding.PEM).decode(),
                          serial=str(cert.serial_number), fingerprint=cert.fingerprint(hashes.SHA256()).hex(), key_file=name)
     db.session.add(record)
     db.session.flush()
+    private_write(vault('key_vault', name), protect(key, password))
     return record
 
 def latest(user_id):
     return db.session.scalar(db.select(Certificate).where(Certificate.user_id == user_id).order_by(Certificate.id.desc()))
 
 def validate(pem, expected_user=None):
+    return _validate(pem, expected_user, 'current')
+
+
+def validate_for_verification(pem, expected_user=None):
+    return _validate(pem, expected_user, 'verify')
+
+
+def renewal_allowed(record, user_id):
+    return _validate(record.pem, user_id, 'renew') == 'VALID'
+
+
+def _validate(pem, expected_user, operation):
     try:
         cert = x509.load_pem_x509_certificate(pem.encode() if isinstance(pem, str) else pem)
         ca = ca_certificate()
@@ -89,8 +111,6 @@ def validate(pem, expected_user=None):
         now = datetime.now(timezone.utc)
         if not ca.not_valid_before_utc <= now < ca.not_valid_after_utc:
             return 'UNTRUSTED ISSUER'
-        if now >= cert.not_valid_after_utc:
-            return 'EXPIRED'
         if now < cert.not_valid_before_utc:
             return 'INVALID CERTIFICATE'
         record = db.session.scalar(db.select(Certificate).where(Certificate.fingerprint == cert.fingerprint(hashes.SHA256()).hex()))
@@ -106,24 +126,71 @@ def validate(pem, expected_user=None):
             return 'IDENTITY MISMATCH'
         if record.revocation:
             return 'REVOKED'
-        bc = cert.extensions.get_extension_for_class(x509.BasicConstraints)
-        ku = cert.extensions.get_extension_for_class(x509.KeyUsage)
-        eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-        if bc.value.ca or not bc.critical or not ku.critical or not ku.value.digital_signature or not ku.value.key_encipherment or ku.value.key_cert_sign:
-            return 'INVALID CERTIFICATE'
-        if ExtendedKeyUsageOID.CLIENT_AUTH not in eku:
-            return 'INVALID CERTIFICATE'
-        supported = {x509.ExtensionOID.BASIC_CONSTRAINTS, x509.ExtensionOID.KEY_USAGE}
-        if any(ext.critical and ext.oid not in supported for ext in cert.extensions):
-            return 'INVALID CERTIFICATE'
-        public = cert.public_key()
-        if not isinstance(public, rsa.RSAPublicKey) or public.key_size != 3072:
-            return 'INVALID CERTIFICATE'
+        evidence.check_profile(cert)
+        expired = now >= cert.not_valid_after_utc
+        if operation == 'archive':
+            # The first cutoff wins. Expiry must never hide a compromise revocation.
+            cutoff = cert.not_valid_after_utc
+            if record.retired_at:
+                cutoff = min(cutoff, record.retired_at.replace(tzinfo=timezone.utc))
+            if now >= cutoff + timedelta(days=max(0, current_app.config['ARCHIVE_DAYS'])):
+                return 'ARCHIVE CLOSED'
+        elif expired and operation != 'renew':
+            return 'EXPIRED'
+        elif record.retired_at and operation != 'verify':
+            return 'SUPERSEDED'
         return 'VALID'
-    except (ValueError, TypeError, IndexError, x509.ExtensionNotFound):
+    except (IndexError, *evidence.PARSE_ERRORS):
         return 'INVALID CERTIFICATE'
 
+
+def require_package_key(package, user_id):
+    """Archive policy applies only to the recipient's original package certificate."""
+    record = package.certificate
+    if (package.recipient_id != user_id or record.user_id != user_id
+            or package.certificate_id != record.id or _validate(record.pem, user_id, 'archive') != 'VALID'):
+        raise ValueError('Archive access denied')
+    parsed = x509.load_pem_x509_certificate(record.pem.encode())
+    created = package.created.replace(tzinfo=timezone.utc)
+    if (not parsed.not_valid_before_utc <= created < parsed.not_valid_after_utc
+            or (record.retired_at and package.created > record.retired_at)
+            or evidence.fingerprint(parsed) != record.fingerprint):
+        raise ValueError('Package outside certificate usage period')
+
+
+def allows_purpose(record, purpose):
+    if purpose not in evidence.ROLES:
+        return False
+    if purpose == 'PERSONAL':
+        return True
+    approval = db.session.get(IssuerApproval, record.user_id, populate_existing=True)
+    cert = x509.load_pem_x509_certificate(record.pem.encode())
+    return bool(approval and evidence.ROLES.get(purpose) == approval.role
+                and evidence.issuer_claim(cert) == (approval.role, approval.grant_id))
+
+
+def days_remaining(record):
+    expiry = x509.load_pem_x509_certificate(record.pem.encode()).not_valid_after_utc
+    return (expiry.date() - datetime.now(timezone.utc).date()).days
+
+
+def reserve_current(record, user_id):
+    """Serialize new cryptographic writes with retirement, revocation and issuer decisions on SQLite."""
+    if record is None:
+        raise ValueError('No certificate')
+    changed = db.session.execute(update(Certificate).where(
+        Certificate.id == record.id, Certificate.user_id == user_id,
+        Certificate.retired_at.is_(None),
+        ~Certificate.id.in_(db.select(CertificateRevocation.certificate_id)),
+    ).values(id=Certificate.id)).rowcount
+    if changed != 1:
+        raise ValueError('Certificate changed')
+    return require_valid(record, user_id)
+
+
 def require_valid(record, user_id):
+    if record is None:
+        raise ValueError('No certificate')
     result = validate(record.pem, user_id)
     if result != 'VALID':
         raise ValueError('Certificate rejected: ' + result)

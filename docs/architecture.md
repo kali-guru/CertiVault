@@ -82,7 +82,7 @@ flowchart TD
   Cert -->|No| Reject["Certificate failure"]
   Cert -->|Yes| Identity{"Expected account matches?"}
   Identity -->|No| Mismatch["Signer mismatch"]
-  Identity -->|Yes| Verify{"RSA-PSS verifies exact bytes?"}
+  Identity -->|Yes| Verify{"Signature and document digest valid?"}
   Verify -->|No| Invalid["Invalid signature or modified content"]
   Verify -->|Yes| Valid["Valid signature"]
 ```

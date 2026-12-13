@@ -14,6 +14,7 @@ services:
       SESSION_COOKIE_SECURE: "false"
       FLASK_DEBUG: "0"
       MAX_CONTENT_LENGTH: ${MAX_CONTENT_LENGTH:-16777216}
+      ARCHIVE_DAYS: ${ARCHIVE_DAYS:-365}
     volumes:
       - certivault_data:/data
     read_only: true

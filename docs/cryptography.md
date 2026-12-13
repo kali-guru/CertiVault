@@ -8,9 +8,9 @@ User RSA keys are serialized as encrypted PKCS#8 with `BestAvailableEncryption`,
 
 ## RSA-3072 and RSA-PSS
 
-RSA keypairs use exponent 65537 and 3072-bit moduli. A signed CSR demonstrates local key possession before issuance. Document signatures call the RSA-PSS API over exact bytes, with SHA-256, MGF1-SHA-256 and a 32-byte (digest-length) salt. This is a library-recommended PSS salt choice and is fixed in the detached format. PSS is randomized; signatures are not obtained by manually “encrypting the hash.” Verification requires both a valid signature and a trusted, currently valid, non-revoked, identity-matched certificate.
+RSA keypairs use exponent 65537 and 3072-bit moduli. A signed CSR demonstrates local key possession before issuance. Version 1 evidence signs document bytes. Version 2 signs a domain-prefixed canonical JSON manifest containing the exact file digest, certificate fingerprint, signer, purpose and claimed signing time. Both use RSA-PSS with SHA-256, MGF1-SHA-256 and a 32-byte salt. This is a library-recommended PSS salt choice and is fixed in the detached format. PSS is randomized; signatures are not obtained by manually “encrypting the hash.” Verification requires both a valid signature and a trusted, currently valid, non-revoked, identity-matched certificate.
 
-Ed25519 is a simpler compact alternative for signatures but does not support RSA key wrapping; RSA was selected for the required educational design. Digital signatures do not hide document contents. Signature evidence metadata includes a claimed time, but no trusted timestamp; it cannot prove historical validity or legal non-repudiation. Identity proofing is self-registration only.
+Ed25519 is a simpler compact alternative for signatures but does not support RSA key wrapping; RSA was selected for the required educational design. Digital signatures do not hide document contents. Signature evidence metadata includes a claimed time, but no trusted timestamp; it cannot prove historical validity or legal non-repudiation. Default registration is self-declared. Official-purpose signatures require an administrator-reviewed institutional grant bound to the leaf certificate.
 
 ## AES-256-GCM and RSA-OAEP
 
@@ -22,7 +22,7 @@ The version-1 JSON envelope has exactly `header`, `wrapped_key`, `nonce` and `ci
 
 ## SHA-256
 
-SHA-256 maps bytes to a fixed-size fingerprint, used for documents and DER certificate fingerprints. It is not encryption and has no secret inverse key. Comparing hashes alone does not prove authorship: a malicious sender could replace both data and an unprotected digest. RSA-PSS verification is authoritative. A mismatch with detached evidence's claimed digest is useful diagnostic information, not a replacement for signature verification.
+SHA-256 maps bytes to a fixed-size fingerprint, used for documents and DER certificate fingerprints. It is not encryption and has no secret inverse key. Comparing hashes alone does not prove authorship: a malicious sender could replace both data and an unprotected digest. Version 2 binds the digest to the signature. Verification checks both the manifest signature and whether the document matches its digest.
 
 ## X.509 and trust
 

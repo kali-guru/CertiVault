@@ -16,6 +16,19 @@ class User(UserMixin, db.Model):
     created = db.Column(db.DateTime, default=now, nullable=False)
     certificates = db.relationship('Certificate', backref='user', lazy=True)
 
+    approval = db.relationship('IssuerApproval', foreign_keys='IssuerApproval.user_id', uselist=False)
+
+
+class IssuerApproval(db.Model):
+    """One current grant per account. Each approval has a fresh public identifier."""
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    actor_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    grant_id = db.Column(db.String(32), unique=True, nullable=False)
+    role = db.Column(db.String(16), nullable=False)
+    reference = db.Column(db.String(80), nullable=False)
+    created = db.Column(db.DateTime, default=now, nullable=False)
+
+
 class Certificate(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False, index=True)
@@ -24,6 +37,7 @@ class Certificate(db.Model):
     fingerprint = db.Column(db.String(64), unique=True, nullable=False)
     key_file = db.Column(db.String(64), nullable=False)
     created = db.Column(db.DateTime, default=now, nullable=False)
+    retired_at = db.Column(db.DateTime)
     revocation = db.relationship('CertificateRevocation', backref='certificate', uselist=False)
 
 class CertificateRevocation(db.Model):
@@ -48,10 +62,17 @@ class DocumentSignature(db.Model):
     document_id = db.Column(db.Integer, db.ForeignKey('document.id'), nullable=False)
     signer_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
     certificate_id = db.Column(db.Integer, db.ForeignKey('certificate.id'), nullable=False)
+    manifest = db.Column(db.Text)  # NULL preserves the original v1 byte signature.
     signature = db.Column(db.LargeBinary, nullable=False)
     digest = db.Column(db.String(64), nullable=False)
     created = db.Column(db.DateTime, default=now, nullable=False)
     certificate = db.relationship('Certificate')
+
+    @property
+    def purpose(self):
+        import json
+        return json.loads(self.manifest)['purpose'] if self.manifest else 'LEGACY'
+
 
 class EncryptedPackage(db.Model):
     id = db.Column(db.Integer, primary_key=True)

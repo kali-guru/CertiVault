@@ -5,9 +5,10 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, InvalidHashError
 from sqlalchemy import update
 from .extensions import db
-from .models import User, AuditEvent, AuthenticationChallenge, now
+from .models import User, AuditEvent, AuthenticationChallenge, Certificate, CertificateRevocation, now
+from .crypto import evidence
 from . import pki
-from .crypto.primitives import verify, digest
+from .crypto.primitives import verify, digest, canonical
 
 passwords = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 DUMMY_HASH = passwords.hash(secrets.token_urlsafe(32))
@@ -19,11 +20,43 @@ def register(name, username, email, password, role='USER'):
     user = User(name=name, username=username.lower(), email=email.lower(), password_hash=passwords.hash(password), role=role)
     db.session.add(user)
     db.session.flush()
-    pki.issue(user, password)
+    cert = pki.issue(user, password)
     audit('USER_REGISTERED', user.id)
     audit('CERTIFICATE_ISSUED', user.id)
-    db.session.commit()
+    commit_issuance(cert)
     return user
+
+def commit_issuance(cert):
+    destination = pki.vault('key_vault', cert.key_file)
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        destination.unlink(missing_ok=True)
+        raise
+
+
+def renew(user, record, password):
+    """Claim the active certificate once. Rollback preserves the previous identity."""
+    if (record.user_id != user.id or not check_password(user, password)
+            or pki.latest(user.id).id != record.id
+            or not pki.renewal_allowed(record, user.id)):
+        raise ValueError('Cannot renew this identity')
+    changed = db.session.execute(update(Certificate).where(
+        Certificate.id == record.id, Certificate.retired_at.is_(None),
+        ~Certificate.id.in_(db.select(CertificateRevocation.certificate_id))
+    ).values(retired_at=now()).execution_options(synchronize_session=False))
+    if changed.rowcount != 1:
+        db.session.rollback()
+        raise ValueError('Certificate changed')
+    try:
+        replacement = pki.issue(user, password)
+        audit('CERTIFICATE_RENEWED', user.id, detail=f'{record.id} -> {replacement.id}')
+        commit_issuance(replacement)
+    except Exception:
+        db.session.rollback()
+        raise
+
 
 def check_password(user, password):
     try:
@@ -78,12 +111,24 @@ def consume_challenge(identifier, signature, pem, binding):
 def verify_signature(record, data, expected_signer=None):
     if expected_signer is not None and record.signer_id != expected_signer:
         return 'SIGNER MISMATCH'
-    status = pki.validate(record.certificate.pem, record.signer_id)
+    status = pki.validate_for_verification(record.certificate.pem, record.signer_id)
     if status != 'VALID':
         return 'CERTIFICATE ' + status
     try:
         cert = pki.x509.load_pem_x509_certificate(record.certificate.pem.encode())
+        if getattr(record, 'manifest', None) is not None:
+            payload = evidence.parse(canonical(evidence.envelope(record)))
+            return verify_evidence(payload, data, record.certificate, cert, record.certificate.user.username)
         verify(cert.public_key(), record.signature, data)
     except Exception:
         return 'DOCUMENT MODIFIED' if digest(data) != record.digest else 'INVALID SIGNATURE'
     return 'VALID SIGNATURE'
+
+
+def verify_evidence(payload, data, record, cert, username):
+    """Both callers validate current certificate trust before checking the evidence."""
+    result = evidence.verify_content(payload, data, cert, username)
+    if result == 'VALID SIGNATURE' and payload['version'] == 2:
+        if not pki.allows_purpose(record, payload['manifest']['purpose']):
+            return 'ISSUER APPROVAL NO LONGER CURRENT'
+    return result

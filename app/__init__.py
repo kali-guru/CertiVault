@@ -14,6 +14,7 @@ def create_app(test_config=None):
         SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=os.getenv('SESSION_COOKIE_SECURE','false').lower() == 'true',
         PERMANENT_SESSION_LIFETIME=timedelta(minutes=30), WTF_CSRF_TIME_LIMIT=3600,
+        ARCHIVE_DAYS=int(os.getenv('ARCHIVE_DAYS', '365')),
         RATELIMIT_STORAGE_URI='memory://')
     if test_config:
         app.config.update(test_config)
