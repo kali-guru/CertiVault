@@ -1,14 +1,16 @@
 import io
 import json
 import secrets
-from flask import Blueprint, render_template, redirect, url_for, flash, send_file, abort, request
+from flask import Blueprint, render_template, redirect, url_for, flash, send_file, abort
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
+from sqlalchemy.exc import SQLAlchemyError
 from .extensions import db, limiter
-from .models import Document, DocumentSignature, EncryptedPackage, User
-from .forms import UploadForm, PasswordForm, EncryptForm, VerifyForm
-from .services import audit, verify_signature
-from .crypto.primitives import digest, sign, encrypt, decrypt, canonical, b64, unb64
+from .models import Certificate, Document, DocumentSignature, EncryptedPackage, User, now
+from .forms import UploadForm, PasswordForm, EncryptForm, VerifyForm, SigningForm
+from .services import audit, verify_signature, verify_evidence
+from .crypto.primitives import digest, sign, encrypt, decrypt, canonical
+from .crypto import evidence as proof
 from . import pki
 
 documents = Blueprint('documents', __name__)
@@ -62,20 +64,35 @@ def original(identifier):
 @limiter.limit('10 per minute')
 def signing(identifier):
     doc = owned(identifier)
-    form = PasswordForm()
+    form = SigningForm()
+    cert = pki.latest(current_user.id)
+    form.purpose.choices = [('PERSONAL', 'Personal signature')]
+    for purpose in ('TRANSCRIPT', 'RECOMMENDATION'):
+        if pki.allows_purpose(cert, purpose):
+            form.purpose.choices.append((purpose, 'Official ' + purpose.lower()))
     if form.validate_on_submit():
         try:
-            cert = pki.latest(current_user.id)
-            pki.require_valid(cert, current_user.id)
+            key = pki.user_key(cert, form.password.data)
+            parsed = pki.reserve_current(cert, current_user.id)
+            if not pki.allows_purpose(cert, form.purpose.data):
+                raise ValueError('Issuer approval changed')
             data = pki.vault('uploads', doc.storage).read_bytes()
-            signature = sign(pki.user_key(cert, form.password.data), data)
-            db.session.add(DocumentSignature(document_id=doc.id, signer_id=current_user.id, certificate_id=cert.id, signature=signature, digest=digest(data)))
+            created = now()
+            manifest = proof.manifest_for(data, parsed, form.purpose.data, created)
+            if manifest['digest'] != doc.digest:
+                raise ValueError('Stored document changed')
+            signature = sign(key, proof.signed_bytes(manifest))
+            db.session.add(DocumentSignature(
+                document_id=doc.id, signer_id=current_user.id, certificate_id=cert.id,
+                signature=signature, digest=doc.digest, created=created,
+                manifest=canonical(manifest).decode('ascii')))
             audit('DOCUMENT_SIGNED', current_user.id)
             db.session.commit()
             flash('Document signed using RSA-PSS / SHA-256.', 'success')
             return redirect(url_for('documents.detail', identifier=doc.id))
-        except ValueError:
-            flash('Signing failed. Check your key passphrase and certificate status.', 'danger')
+        except (ValueError, OSError, SQLAlchemyError):
+            db.session.rollback()
+            flash('Signing failed. Check file integrity, key passphrase and certificate status.', 'danger')
     return render_template('form.html', title='Sign '+doc.name, form=form, intro='Signing proves integrity and private-key possession. It does not encrypt the document.')
 
 @documents.get('/signatures/<int:identifier>/evidence')
@@ -83,9 +100,7 @@ def signing(identifier):
 def evidence(identifier):
     record = db.get_or_404(DocumentSignature, identifier)
     owned(record.document_id)
-    data = dict(version=1, signature=b64(record.signature), certificate=record.certificate.pem,
-                digest=record.digest, signer=record.certificate.user.username, signed_at=record.created.isoformat(),
-                algorithm='RSA-PSS-SHA256-salt32')
+    data = proof.envelope(record)
     return download(canonical(data), 'signature-evidence.json', 'application/json')
 
 @documents.post('/signatures/<int:identifier>/verify')
@@ -102,30 +117,30 @@ def verify_stored(identifier):
 @documents.route('/verify', methods=['GET','POST'])
 @login_required
 def verify_external():
-    from types import SimpleNamespace
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes
-    from .models import Certificate
     form = VerifyForm()
-    result = None
-    info = None
+    result = info = None
     if form.validate_on_submit():
         try:
-            payload = json.loads(form.evidence.data.read(65536))
-            if payload['version'] != 1 or payload['algorithm'] != 'RSA-PSS-SHA256-salt32':
-                raise ValueError('Unsupported format')
-            status = pki.validate(payload['certificate'])
+            payload = proof.parse(form.evidence.data.read(proof.MAX_EVIDENCE + 1))
+            parsed = proof.one_certificate(payload['certificate'].encode())
+            status = pki.validate_for_verification(payload['certificate'])
             if status != 'VALID':
                 result = 'CERTIFICATE ' + status
             else:
-                parsed = x509.load_pem_x509_certificate(payload['certificate'].encode())
-                cert = db.session.scalar(db.select(Certificate).where(Certificate.fingerprint == parsed.fingerprint(hashes.SHA256()).hex()))
-                expected = db.session.scalar(db.select(User).where(User.username == form.signer.data.strip().lower()))
-                record = SimpleNamespace(certificate=cert, signer_id=cert.user_id, signature=unb64(payload['signature']), digest=payload['digest'])
-                result = verify_signature(record, form.file.data.read(), expected.id if expected else -1)
-                info = {'Signer':cert.user.username, 'Certificate serial':cert.serial,'Fingerprint':cert.fingerprint,
-                        'Algorithm':'RSA-PSS / SHA-256', 'Claimed signing time (not trusted timestamp)':payload.get('signed_at','Unknown')}
-        except (ValueError, KeyError, TypeError):
+                record = db.session.scalar(db.select(Certificate).where(
+                    Certificate.fingerprint == proof.fingerprint(parsed)))
+                result = verify_evidence(payload, form.file.data.read(), record, parsed,
+                                         form.signer.data.strip().lower())
+                if result == 'VALID SIGNATURE':
+                    manifest = payload.get('manifest', {})
+                    purpose = manifest.get('purpose', 'Legacy signature')
+                    info = {'Signer': record.user.username, 'Certificate serial': record.serial,
+                            'Fingerprint': record.fingerprint, 'Purpose': purpose,
+                            'Certificate lifecycle': 'Superseded' if record.retired_at else 'Current',
+                            'Issuer authority': proof.ROLES.get(purpose) or 'Account only',
+                            'Claimed signing time (not trusted timestamp)':
+                                manifest.get('signed_at', 'Unsigned legacy field omitted')}
+        except proof.PARSE_ERRORS:
             result = 'INVALID SIGNATURE EVIDENCE'
         audit('SIGNATURE_VERIFIED' if result == 'VALID SIGNATURE' else 'SIGNATURE_INVALID', current_user.id, 'SUCCESS' if result == 'VALID SIGNATURE' else 'FAILURE', result)
         db.session.commit()
@@ -140,13 +155,16 @@ def encryption(identifier):
     form.recipient.choices = [(u.id, u.username+' · '+u.name) for u in users]
     if form.validate_on_submit():
         cert = pki.latest(form.recipient.data)
+        destination = None
         try:
-            public = pki.require_valid(cert, form.recipient.data).public_key()
+            public = pki.reserve_current(cert, form.recipient.data).public_key()
             record = EncryptedPackage(sender_id=current_user.id, recipient_id=form.recipient.data, certificate_id=cert.id, name=doc.name, storage=secrets.token_hex(24))
             db.session.add(record)
             db.session.flush()
             package = encrypt(public, pki.vault('uploads', doc.storage).read_bytes(), package_metadata(record))
-            pki.private_write(pki.vault('encrypted', record.storage), canonical(package))
+            path = pki.vault('encrypted', record.storage)
+            pki.private_write(path, canonical(package))
+            destination = path
             audit('DOCUMENT_ENCRYPTED', current_user.id)
             db.session.commit()
             flash('Encrypted package delivered to recipient.', 'success')
@@ -154,6 +172,11 @@ def encryption(identifier):
         except ValueError:
             db.session.rollback()
             flash('Recipient certificate is not valid.', 'danger')
+        except (OSError, SQLAlchemyError):
+            db.session.rollback()
+            if destination:
+                destination.unlink(missing_ok=True)
+            flash('Package could not be stored.', 'danger')
     return render_template('form.html', title='Encrypt '+doc.name, form=form, intro='A fresh AES-256 key encrypts this document. RSA-OAEP wraps that key for your chosen recipient.')
 
 def package_metadata(record):
@@ -186,7 +209,7 @@ def decryption(identifier):
     form = PasswordForm()
     if form.validate_on_submit():
         try:
-            pki.require_valid(row.certificate, current_user.id)
+            pki.require_package_key(row, current_user.id)
             package = json.loads(pki.vault('encrypted', row.storage).read_bytes())
             data = decrypt(pki.user_key(row.certificate, form.password.data), package, package_metadata(row))
             audit('DOCUMENT_DECRYPTED', current_user.id)

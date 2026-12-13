@@ -17,10 +17,10 @@ A document's appearance does not establish its author, integrity or intended aud
 - Pinned local CA, cryptographic issuer-signature checks, dates, identity, extensions and persistent revocation.
 - Three-minute, browser-bound challenges with atomic single-use consumption; local offline challenge signing.
 - Private document uploads, owner authorization, SHA-256 fingerprints and signature history.
-- RSA-PSS signing, detached evidence export and independent verifier uploads with an expected signer.
+- RSA-PSS signed manifests, detached evidence export, web verification and a standalone offline verifier.
 - Fresh AES-256-GCM keys and 96-bit nonces, RSA-OAEP key wrapping, authenticated package metadata.
 - Recipient-only decryption and download; no decrypted temporary files.
-- USER / ADMIN roles, password-confirmed revocation, security audit history and isolated demonstrations.
+- Certificate renewal, archive decryption, administrator-reviewed issuer roles and audit history.
 - Responsive Jinja/Bootstrap interface, local assets, security headers and sensitive-route rate limits.
 - Flask-Migrate schema, development-only seed command, automated security tests and academic guides.
 
@@ -98,7 +98,7 @@ SQLite and runtime files live under ignored `instance/`: `certivault.db`, `ca/`,
 | carol | carol.admin@example.test | ADMIN |
 | employer | employer.verifier@example.test | USER |
 
-Use `flask --app run create-admin` for a separately configured administrator. Roles represent application authorization; persona labels do not prove real institutional employment. Registration uses self-declared identities without email or university identity verification.
+Use `flask --app run create-admin` for a separately configured administrator. Roles represent application authorization; persona labels do not prove real institutional employment. Registration is self-declared. Administrators may approve an issuer after checking institutional records.
 
 ## Demo workflow
 
@@ -127,9 +127,11 @@ Enter the key passphrase at the hidden prompt. Paste the printed base64 signatur
 
 ### Lifecycle and verification semantics
 
-Registration generates a key, signs a CSR, issues a one-year leaf certificate and stores it. Validation returns VALID, EXPIRED, REVOKED, UNTRUSTED ISSUER, INVALID SIGNATURE, IDENTITY MISMATCH or INVALID CERTIFICATE. Certificates are never deleted to erase their history. Revocation records the actor, time and reason. There is no automated renewal or key recovery: preserve keys and finish demo decryptions before revocation/expiry.
+Registration issues a one-year certificate. **My certificates** provides password-confirmed renewal with a fresh RSA key. Replacement stops new cryptographic use of the old certificate. Archived packages retain the original key association and can be decrypted within the configured archive window. Explicit revocation blocks decryption with the affected certificate.
 
-Signature verification checks **current** certificate status; it does not establish that the certificate was valid at some historical signing time. Displayed signing time is metadata, not a trusted timestamp. The detached evidence digest and labels are not separately signed; the actual RSA-PSS signature over exact document bytes and the pinned certificate determine acceptance. Signed evidence proves control of a key associated with an account, not independently vetted real-world identity.
+New exports use a signed manifest binding the file digest, signer, certificate fingerprint, purpose and claimed signing time. Old byte signatures remain verifiable. Administrator-reviewed registrar and lecturer grants can bind authority to a certificate. The offline verifier uses an independently trusted CA and reports live revocation and approval as unknown.
+
+See the [upgrade, issuer setup and offline verification guide](docs/lifecycle-and-verification.md).
 
 ## Testing
 
@@ -169,7 +171,7 @@ An online educational root CA issues leaves directly. Blueprints call shared ser
 
 ## Security considerations and limitations
 
-This is an educational prototype, **not production PKI**. It uses an online root, server-side signing/decryption, encrypted keys unlocked in process memory, in-process rate limiting and SQLite. A compromised application can capture submitted key passphrases. Administrators with OS/database access can bypass application policy. Audit logs are not append-only or tamper-evident. No OCSP/CRL publication, trusted timestamps, malware scanner, email verification, password reset, key recovery, automatic renewal or institutional identity proofing is provided.
+This is an educational prototype, **not production PKI**. It uses an online root, server-side signing/decryption, encrypted keys unlocked in process memory, in-process rate limiting and SQLite. A compromised application can capture submitted key passphrases. Administrators with OS/database access can bypass application policy. Audit logs are not append-only or tamper-evident. No OCSP/CRL publication, trusted timestamps, malware scanner, automated email verification, password reset, key recovery or automatic renewal is provided. Issuer proofing requires an administrator's external institutional check.
 
 RSA-wrapped stored files have **no forward secrecy**. Modern ephemeral TLS can provide transport forward secrecy, which is a separate property. Downloading a key/package makes cryptography usable outside the app: revocation blocks this application's operations but cannot erase a previously exported key or plaintext. Use HTTPS/TLS 1.3 for deployed traffic, a real WSGI server, offline-root/intermediate PKI, HSM custody, distributed throttling, external audit storage, malware scanning and independent security review before considering production use.
 

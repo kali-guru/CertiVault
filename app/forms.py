@@ -52,3 +52,26 @@ class VerifyForm(FlaskForm):
     evidence = FileField('Signature evidence JSON', validators=[FileRequired()])
     signer = StringField('Expected signer username', validators=[DataRequired(), Length(max=64)])
     submit = SubmitField('Verify document and signer')
+
+
+class RenewForm(FlaskForm):
+    password = PasswordField('Confirm your account password', validators=[DataRequired(), Length(max=128)])
+    submit = SubmitField('Renew and rotate key')
+
+
+class ApprovalForm(FlaskForm):
+    role = SelectField('Decision', choices=[
+        ('NONE', 'Withdraw issuer authority'),
+        ('REGISTRAR', 'Approve registrar for transcripts'),
+        ('LECTURER', 'Approve lecturer for recommendations'),
+    ])
+    reference = StringField('Review ticket reference (no personal data)', validators=[
+        DataRequired(), Length(min=3, max=80), Regexp(r'^[A-Za-z0-9_.-]+$')])
+    password = PasswordField('Confirm administrator password', validators=[DataRequired(), Length(max=128)])
+    submit = SubmitField('Record decision')
+
+
+class SigningForm(FlaskForm):
+    purpose = SelectField('Document purpose', default='PERSONAL')
+    password = PasswordField('Key passphrase', validators=[DataRequired(), Length(max=128)])
+    submit = SubmitField('Sign document')

@@ -14,7 +14,7 @@ Assets: passwords and hashes, user and CA keys, public certificates, original do
 | Untrusted CA / authenticity | Upload syntactically valid rogue cert | Medium / high | Pinned root signature verification | Trust-anchor file replacement defeats policy |
 | Replay / session | Resubmit signed challenge | Medium / high | Expiry, session binding, atomic consume-on-attempt | Stolen session remains dangerous |
 | MITM / credentials and plaintext | Intercept HTTP | High if remote HTTP / critical | HTTPS deployment, secure cookies, HSTS in production | Development localhost HTTP is not deployment security |
-| Document modification / integrity | Change one byte after signing | Medium / high | RSA-PSS over exact bytes | Key holder can sign a new document |
+| Document modification / integrity | Change one byte after signing | Medium / high | RSA-PSS over a manifest that binds the SHA-256 digest | Key holder can sign a new document |
 | Ciphertext modification / secrecy | Change ciphertext, tag, wrapped key or header | Medium / high | GCM tag, OAEP decoding, expected AAD metadata | Denial of service remains possible |
 | IDOR / originals | Change document ID | Medium / high | Owner checks on view/download/sign/encrypt/evidence | OS or database operator can read originals |
 | Unauthorized decrypt / recipient package | Sender or third user requests plaintext | Medium / high | Recipient check before key access; current certificate validation | Exported keys allow offline operations |
@@ -23,7 +23,7 @@ Assets: passwords and hashes, user and CA keys, public certificates, original do
 | CSRF / account actions | Foreign page submits operation | Medium / high | Flask-WTF tokens, SameSite cookies, POST-only mutations | XSS or stolen sessions can bypass browser defenses |
 | XSS / sessions | HTML in names or filenames | Medium / high | Jinja autoescape, normalized filenames, restrictive CSP | Future unsafe template filters could reintroduce risk |
 | Audit deletion / evidence | Database editor changes events | Low–medium / high | No UI edit/delete route, role-limited inspection | Logs are not cryptographically chained or externalized |
-| Historical validity / signatures | Backdate metadata | Medium / high | Clearly label claimed time; validate current status | No trusted timestamp or historical revocation model |
+| Historical validity / signatures | Backdate metadata | Medium / high | Sign the claimed time and check current certificate status | No trusted timestamp or historical revocation model |
 | Key loss / availability | Forget password or delete key | Medium / high | Explicit export/backup instructions | No recovery or rewrapping workflow |
 | Long-term key compromise / archives | Later theft decrypts captured packages | Medium / high | Protect and limit key exposure | RSA file wrapping lacks forward secrecy |
 
