@@ -1,6 +1,7 @@
 import io
 import json
 import secrets
+from pathlib import Path
 from flask import Blueprint, render_template, redirect, url_for, flash, send_file, abort
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
@@ -32,6 +33,12 @@ def index():
     docs = db.session.scalars(db.select(Document).where(Document.owner_id == current_user.id).order_by(Document.id.desc())).all()
     return render_template('documents.html', title='My documents', docs=docs)
 
+@documents.get('/upload')
+@login_required
+def upload_options():
+    return render_template('upload_options.html', title='What are you uploading?')
+
+
 @documents.route('/documents/upload', methods=['GET','POST'])
 @login_required
 def upload():
@@ -46,12 +53,54 @@ def upload():
         audit('DOCUMENT_UPLOADED', current_user.id)
         db.session.commit()
         return redirect(url_for('documents.detail', identifier=doc.id))
-    return render_template('form.html', title='Upload a document', form=form, intro='Files stay in private storage. Originals are not encrypted at rest; use hybrid encryption to create a protected recipient package.')
+    return render_template('form.html', title='Upload a document', form=form, upload_choice='document',
+                           intro='Upload a PDF, photo, coursework file or course certificate. Your original stays in private storage without encryption at rest.')
 
 @documents.get('/documents/<int:identifier>')
 @login_required
 def detail(identifier):
     return render_template('document.html', title='Document workspace', doc=owned(identifier))
+
+PREVIEW_SIGNATURES = {
+    '.pdf': ('application/pdf', (b'%PDF-',)),
+    '.png': ('image/png', (b'\x89PNG\r\n\x1a\n',)),
+    '.jpg': ('image/jpeg', (b'\xff\xd8\xff',)),
+    '.jpeg': ('image/jpeg', (b'\xff\xd8\xff',)),
+    '.gif': ('image/gif', (b'GIF87a', b'GIF89a')),
+}
+
+
+def preview_type(name, data):
+    """Only return media types we explicitly support. Never trust the upload MIME header."""
+    extension = Path(name).suffix.lower()
+    match = PREVIEW_SIGNATURES.get(extension)
+    if match and data.startswith(match[1]):
+        return match[0]
+    if extension == '.webp' and data.startswith(b'RIFF') and data[8:16] in (
+            b'WEBPVP8 ', b'WEBPVP8L', b'WEBPVP8X'):
+        return 'image/webp'
+    if extension in {'.txt', '.md', '.csv'} and b'\x00' not in data:
+        try:
+            data.decode('utf-8')
+        except UnicodeDecodeError:
+            return None
+        return 'text/plain'
+    return None
+
+
+@documents.get('/documents/<int:identifier>/open')
+@login_required
+def open_file(identifier):
+    doc = owned(identifier)
+    data = pki.vault('uploads', doc.storage).read_bytes()
+    media_type = preview_type(doc.name, data)
+    if media_type is None:
+        return download(data, doc.name)
+    response = send_file(io.BytesIO(data), download_name=doc.name, mimetype=media_type)
+    response.headers['Content-Security-Policy'] = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
+    return response
+
 
 @documents.get('/documents/<int:identifier>/download')
 @login_required

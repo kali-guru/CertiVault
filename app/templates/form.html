@@ -1,1 +1,48 @@
-{% extends 'base.html' %}{% block content %}<div class="pageheading"><p class="eyebrow">CERTIVAULT / SECURE WORKFLOW</p><h1>{{ title }}</h1><p>{{ intro }}</p></div><div class="panel formpanel">{% if result %}<div class="result" role="status">{{ result }}</div>{% endif %}{% if info %}<dl>{% for key,value in info.items() %}<dt>{{ key }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>{% endif %}<form method="post" enctype="multipart/form-data">{{ form.hidden_tag() }}{% for field in form if field.type not in ['CSRFTokenField','HiddenField','SubmitField'] %}<div class="field">{{ field.label(class='form-label') }}{{ field(class='form-control') }}{% for error in field.errors %}<div class="field-error">{{ error }}</div>{% endfor %}</div>{% endfor %}{{ form.submit(class='btn btn-primary') }}</form></div>{% if request.path == '/login' %}<p class="formfoot">Have your private key? <a href="/certificate-auth">Sign in with a certificate →</a><br>New here? <a href="/register">Create an account</a></p>{% endif %}{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+{% if upload_choice %}
+<nav class="upload-nav" aria-label="File type">
+  <a href="{{ url_for('documents.upload_options') }}">All upload options</a>
+  <a href="{{ url_for('documents.upload') }}"{% if upload_choice == 'document' %} aria-current="page"{% endif %}>Document or PDF certificate</a>
+  <a href="{{ url_for('certificates.validation') }}"{% if upload_choice == 'certificate' %} aria-current="page"{% endif %}>Public certificate (.pem)</a>
+</nav>
+{% endif %}
+<div class="pageheading">
+  <p class="eyebrow">CERTIVAULT / SECURE WORKFLOW</p>
+  <h1>{{ title }}</h1>
+  <p>{{ intro }}</p>
+</div>
+<div class="panel formpanel">
+  {% if result %}
+  <div class="result" role="status">
+    {{ result }}
+    {% if result_detail %}<p class="mt-2 mb-0">{{ result_detail }}</p>{% endif %}
+  </div>
+  {% endif %}
+  {% if info %}
+  <dl>{% for key, value in info.items() %}<dt>{{ key }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+  {% endif %}
+  <form method="post" enctype="multipart/form-data">
+    {{ form.hidden_tag() }}
+    {% for field in form if field.type not in ['CSRFTokenField', 'HiddenField', 'SubmitField'] %}
+    <div class="field">
+      {{ field.label(class='form-label') }}
+      {{ field(class='form-control') }}
+      {% if upload_choice == 'certificate' and field.name == 'certificate' %}
+      <p id="public-certificate-help" class="mt-2 mb-0">Get your public PEM from
+        <a href="{{ url_for('certificates.index') }}">My certificates</a>. For a course certificate in PDF format,
+        <a href="{{ url_for('documents.upload') }}">upload a document</a>.
+      </p>
+      {% endif %}
+      {% for error in field.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
+    </div>
+    {% endfor %}
+    {{ form.submit(class='btn btn-primary') }}
+  </form>
+</div>
+{% if request.path == '/login' %}
+<p class="formfoot">Have your private key? <a href="/certificate-auth">Sign in with a certificate →</a><br>
+  New here? <a href="/register">Create an account</a>
+</p>
+{% endif %}
+{% endblock %}

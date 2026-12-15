@@ -100,6 +100,12 @@ SQLite and runtime files live under ignored `instance/`: `certivault.db`, `ca/`,
 
 Use `flask --app run create-admin` for a separately configured administrator. Roles represent application authorization; persona labels do not prove real institutional employment. Registration is self-declared. Administrators may approve an issuer after checking institutional records.
 
+## Upload and open a file
+
+In the workspace, choose **Upload a file**. Choose **Document or course certificate** for a PDF, photo or other file you want to keep, sign or encrypt. Choose **Public certificate (.pem)** to validate a public key certificate against this CertiVault instance.
+
+Choose **Open file** in the document workspace to preview PDFs, common images and UTF-8 text in a new browser tab. Other formats are downloaded. **Download original** stays available for every file. Access remains limited to the document owner.
+
 ## Demo workflow
 
 1. Log in as Carol; upload `examples/official_transcript.txt`; sign it with your chosen key password.

@@ -1,4 +1,4 @@
-{% extends 'base.html' %}{% block content %}<div class="pageheading split"><div><p class="eyebrow">WORKSPACE OVERVIEW</p><h1>Welcome, {{ current_user.name.split()[0] }}.</h1><p>Your documents, identity and security evidence in one place.</p></div><a class="btn btn-primary" href="/documents/upload">+ Upload document</a></div>
+{% extends 'base.html' %}{% block content %}<div class="pageheading split"><div><p class="eyebrow">WORKSPACE OVERVIEW</p><h1>Welcome, {{ current_user.name.split()[0] }}.</h1><p>Your documents, identity and security evidence in one place.</p></div><a class="btn btn-primary" href="{{ url_for('documents.upload_options') }}">+ Upload a file</a></div>
 {% if status == 'EXPIRED' or (status == 'VALID' and remaining <= 30) %}
 <div role="status" class="alert {{ 'alert-danger' if remaining <= 7 else 'alert-warning' }}">
   {% if status == 'EXPIRED' %}Certificate expired.{% else %}Certificate expires in {{ remaining }} day(s).{% endif %}

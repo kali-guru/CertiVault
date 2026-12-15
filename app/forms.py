@@ -34,7 +34,9 @@ class RevokeForm(FlaskForm):
     submit = SubmitField('Permanently revoke certificate')
 
 class ValidateForm(FlaskForm):
-    certificate = FileField('Public certificate (PEM)', validators=[FileRequired()])
+    certificate = FileField('Public certificate (PEM)', validators=[FileRequired()],
+                            render_kw={'accept': '.pem,.crt,.cer,application/x-pem-file',
+                                       'aria-describedby': 'public-certificate-help'})
     submit = SubmitField('Validate certificate')
 
 class ChallengeForm(FlaskForm):
