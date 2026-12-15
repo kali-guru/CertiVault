@@ -33,7 +33,7 @@ def test_upload_chooser_separates_pdf_documents_and_public_certificates(alice, u
     response = alice.post('/certificates/validate', data={
         'certificate': (io.BytesIO(public_pem), 'certivault-certificate.pem'),
     })
-    assert b'role="status">\n    VALID' in response.data
+    assert b'<strong>VALID</strong>' in response.data
 
     location = submit_document(alice, 'course-certificate.pdf', b'%PDF-1.7\n')
     workspace = alice.get(location)
