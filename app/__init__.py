@@ -49,7 +49,9 @@ def create_app(test_config=None):
     register_commands(app)
     @app.after_request
     def secure_headers(response):
-        response.headers.update({'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
+        response.headers.setdefault('Content-Security-Policy',
+            "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'")
+        response.headers.update({
             'X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','X-Frame-Options':'DENY',
             'Permissions-Policy':'camera=(), microphone=(), geolocation=()', 'Cache-Control':'no-store'})
         if app.config['APP_ENV'] == 'production':

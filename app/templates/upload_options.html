@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="pageheading">
+  <h1>What are you uploading?</h1>
+  <p>Choose whether you want to keep a file in your documents or check a public key certificate.</p>
+</div>
+<div class="grid two upload-options">
+  <section class="panel upload-option">
+    <h2>Document or course certificate</h2>
+    <p>Use this for a PDF certificate, coursework, image or other document you want to open, sign or encrypt.</p>
+    <a class="btn btn-primary" href="{{ url_for('documents.upload') }}">Upload a document</a>
+  </section>
+  <section class="panel upload-option">
+    <h2>Public certificate (.pem)</h2>
+    <p>Check whether CertiVault trusts a user's public certificate. This check does not add a file to My documents.</p>
+    <a class="btn btn-outline-dark" href="{{ url_for('certificates.validation') }}">Check a public certificate</a>
+  </section>
+</div>
+{% endblock %}

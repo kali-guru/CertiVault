@@ -35,11 +35,30 @@ def root_download():
 def validation():
     form = ValidateForm()
     result = None
+    result_detail = None
     if form.validate_on_submit():
-        result = pki.validate(form.certificate.data.read(32768))
-        audit('CERTIFICATE_VALIDATED' if result == 'VALID' else 'CERTIFICATE_VALIDATION_FAILED', current_user.id, 'SUCCESS' if result == 'VALID' else 'FAILURE', result)
+        upload = form.certificate.data
+        data = upload.read(32769)
+        from_pdf = (upload.filename or '').lower().endswith('.pdf') or data.startswith(b'%PDF-')
+        if from_pdf:
+            result = 'INVALID CERTIFICATE'
+            result_detail = 'This is a PDF document. Use Upload a document to store, open or sign it.'
+        elif len(data) > 32768:
+            result = 'INVALID CERTIFICATE'
+            result_detail = 'The public certificate exceeds the 32 KiB PEM upload limit.'
+        else:
+            result = pki.validate(data)
+            if result == 'INVALID CERTIFICATE':
+                result_detail = 'Choose the public PEM certificate downloaded from My certificates.'
+        accepted = result == 'VALID'
+        audit('CERTIFICATE_VALIDATED' if accepted else 'CERTIFICATE_VALIDATION_FAILED',
+              current_user.id, 'SUCCESS' if accepted else 'FAILURE', result)
         db.session.commit()
-    return render_template('form.html', title='Certificate validation', form=form, result=result, intro='Checks CA signature, validity dates, registered identity, extensions and revocation. This CA is trusted only inside this educational application.')
+    return render_template('form.html', title='Check a public certificate', form=form,
+                           result=result, result_detail=result_detail, upload_choice='certificate',
+                           intro='Select a public-key certificate in PEM format to check its issuer, '
+                                 'account, dates and revocation. CertiVault checks trust for this instance.')
+
 
 @certificates.route('/certificates/<int:identifier>/revoke', methods=['GET','POST'])
 @login_required
